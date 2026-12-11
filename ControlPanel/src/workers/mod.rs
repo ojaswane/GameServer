@@ -39,12 +39,22 @@ impl Worker {
         self.max_sessions.saturating_sub(self.active_sessions) as u32
     }
 
-    pub fn mark_offline_if_stale(&mut self, timeout: std::time::Duration) {
+    pub fn mark_offline_if_stale(&mut self, timeout: std::time::Duration) -> bool {
         if self.status == WorkerStatus::Online && self.last_heartbeat.elapsed() > timeout {
             self.status = WorkerStatus::Offline;
             tracing::warn!(worker_id = %self.id, "worker marked offline after missed heartbeats");
+            return true;
         }
+
+        false
     }
+}
+
+pub fn remove_stale_workers(
+    workers: &mut HashMap<String, Worker>,
+    timeout: std::time::Duration,
+) {
+    workers.retain(|_, worker| !worker.mark_offline_if_stale(timeout));
 }
 
 #[derive(Serialize)]
@@ -275,4 +285,41 @@ pub async fn game_setup(
     );
 
     Ok(Json(Some(session.clone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Worker, WorkerStatus, remove_stale_workers};
+    use std::{
+        collections::HashMap,
+        time::{Duration, Instant},
+    };
+
+    fn worker(id: &str, last_heartbeat: Instant) -> Worker {
+        Worker {
+            id: id.to_string(),
+            ip: "127.0.0.1".to_string(),
+            status: WorkerStatus::Online,
+            max_sessions: 1,
+            active_sessions: 0,
+            last_heartbeat,
+        }
+    }
+
+    #[test]
+    fn removes_stale_workers_but_keeps_workers_with_recent_heartbeats() {
+        let timeout = Duration::from_secs(30);
+        let mut workers = HashMap::from([
+            (
+                "stale".to_string(),
+                worker("stale", Instant::now() - timeout - Duration::from_secs(1)),
+            ),
+            ("active".to_string(), worker("active", Instant::now())),
+        ]);
+
+        remove_stale_workers(&mut workers, timeout);
+
+        assert!(!workers.contains_key("stale"));
+        assert!(workers.contains_key("active"));
+    }
 }

@@ -37,10 +37,8 @@ pub async fn monitor_workers(registry: WorkerRegistry) {
 
         let mut workers = registry.write().await;
 
-        // Mark workers offline after 30 seconds without a heartbeat.
-        for worker in workers.values_mut() {
-            worker.mark_offline_if_stale(Duration::from_secs(30));
-        }
+        // Remove workers after 30 seconds without a heartbeat so they can register again.
+        workers::remove_stale_workers(&mut workers, Duration::from_secs(30));
     }
 }
 
