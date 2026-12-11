@@ -1,5 +1,6 @@
 //! Session data exchanged between the browser, control panel, and game agent.
 
+use crate::dispatch::WorkerDispatchState;
 use axum::{
     Json,
     extract::State,
@@ -74,7 +75,7 @@ impl ClientSession {
 }
 
 pub async fn create_client_session(
-    State(sessions): State<SessionRegistry>,
+    State((sessions, dispatcher)): State<(SessionRegistry, WorkerDispatchState)>,
     axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(request): Json<CreateSessionRequest>,
@@ -90,45 +91,69 @@ pub async fn create_client_session(
         ))?;
 
     // Keep lookup and insertion under one lock so simultaneous retries cannot create duplicate sessions.
-    let mut sessions = sessions.write().await;
-    if let Some(existing) = sessions.get(key) {
-        if existing.game_name != request.game_name {
-            tracing::warn!(
-                session_id = %existing.id,
-                game_name = %request.game_name,
-                "session retry rejected: idempotency key used for another game"
+    let session_id = {
+        let mut sessions = sessions.write().await;
+        if let Some(existing) = sessions.get(key) {
+            if existing.game_name != request.game_name {
+                tracing::warn!(
+                    session_id = %existing.id,
+                    game_name = %request.game_name,
+                    "session retry rejected: idempotency key used for another game"
+                );
+                return Err((
+                    StatusCode::CONFLICT,
+                    "Idempotency-Key was already used for a game".to_string(),
+                ));
+            }
+            tracing::debug!(session_id = %existing.id, "idempotent session retry returned existing session");
+            existing.id.clone()
+        } else {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+
+            let id = format!(
+                "session-{now_ms}-{}",
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
             );
-            return Err((
-                StatusCode::CONFLICT,
-                "Idempotency-Key was already used for a game".to_string(),
-            ));
+            let session =
+                ClientSession::queued(id, remote.ip().to_string(), request.game_name, now_ms);
+
+            tracing::info!(
+                session_id = %session.id,
+                game_name = %session.game_name,
+                remote_ip = %remote.ip(),
+                "client session created"
+            );
+            sessions.insert(key.to_owned(), session.clone());
+            session.id
         }
-        tracing::debug!(session_id = %existing.id, "idempotent session retry returned existing session");
-        return Ok(Json(existing.clone()));
-    }
+    };
 
-    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    dispatcher
+        .dispatch_queued_sessions()
+        .await
+        .map_err(|error| {
+            tracing::error!(session_id = %session_id, %error, "failed to dispatch requested session");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to dispatch the requested session".to_string(),
+            )
+        })?;
 
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-
-    let id = format!(
-        "session-{now_ms}-{}",
-        NEXT_ID.fetch_add(1, Ordering::Relaxed)
-    );
-    let session = ClientSession::queued(id, remote.ip().to_string(), request.game_name, now_ms);
-    
-    tracing::info!(
-        session_id = %session.id,
-        game_name = %session.game_name,
-        remote_ip = %remote.ip(),
-        "client session created"
-    );
-    sessions.insert(key.to_owned(), session.clone());
+    let session = sessions
+        .read()
+        .await
+        .values()
+        .find(|session| session.id == session_id)
+        .cloned()
+        .ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Created session disappeared from the registry".to_string(),
+        ))?;
 
     Ok(Json(session))
 }
-
-

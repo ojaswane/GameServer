@@ -11,6 +11,7 @@ use tokio::sync::RwLock;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 use workers::WorkerRegistry;
+mod dispatch;
 mod session;
 mod signaling;
 mod workers;
@@ -51,6 +52,10 @@ async fn main() {
     // Create one shared worker registry.
     let worker_registry: workers::WorkerRegistry = Arc::new(RwLock::new(HashMap::new()));
     let session_registry: session::SessionRegistry = Arc::new(RwLock::new(HashMap::new()));
+    let dispatch_state = dispatch::WorkerDispatchState::new(
+        Arc::clone(&worker_registry),
+        Arc::clone(&session_registry),
+    );
     let signaling_state =
         signaling::SignalingState::new(Arc::clone(&worker_registry), Arc::clone(&session_registry));
 
@@ -80,7 +85,14 @@ async fn main() {
 
     let session_routes = Router::new()
         .route("/sessions", post(session::create_client_session))
-        .with_state(Arc::clone(&session_registry));
+        .with_state((Arc::clone(&session_registry), dispatch_state.clone()));
+
+    let worker_control_routes = Router::new()
+        .route(
+            "/ws/workers/{worker_id}",
+            get(dispatch::worker_control_socket),
+        )
+        .with_state(dispatch_state);
 
     let connection_info_routes = Router::new()
         .route(
@@ -103,6 +115,7 @@ async fn main() {
 
     let app = worker_routes
         .merge(session_routes)
+        .merge(worker_control_routes)
         .merge(connection_info_routes)
         .merge(signaling_routes)
         .merge(setup_routes)

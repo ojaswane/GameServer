@@ -12,10 +12,10 @@ use tokio::sync::RwLock;
 
 #[derive(Debug, Clone)]
 pub struct Worker {
-    id: String,
+    pub(crate) id: String,
     /// Remote address observed when this worker registered.
-    ip: String,
-    status: WorkerStatus,
+    pub(crate) ip: String,
+    pub(crate) status: WorkerStatus,
     pub max_sessions: u32,
     pub active_sessions: u32,
     pub last_heartbeat: Instant,
