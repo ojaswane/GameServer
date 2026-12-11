@@ -1,6 +1,6 @@
 # Control Panel
 
-The Control Panel is the Rust coordinator between browser clients and game agents. It accepts game-session requests, tracks agent workers and their capacity, and lets an available worker claim a queued session to set up.
+The Control Panel is the Rust coordinator between browser clients and game agents. It accepts game-session requests, tracks agent workers and their capacity, and pushes each new session to an available connected worker.
 
 ## Request flow
 
@@ -8,12 +8,12 @@ The intended end-to-end flow is:
 
 1. A game agent registers with the Control Panel and sends periodic heartbeats.
 2. The browser requests a game session. It sends an `Idempotency-Key` so retrying the same request does not create a duplicate.
-3. The Control Panel creates the session in the `queued` state.
-4. An online game agent with an available slot polls the game-setup endpoint. The Control Panel assigns it one queued session and marks it `starting`.
+3. The Control Panel creates the session and selects an online worker with an available slot.
+4. The Control Panel assigns the session, marks it `starting`, and sends the session JSON over the worker's persistent WebSocket connection.
 5. The agent prepares the game and reports the result. The Control Panel can then return connection details to the browser.
 6. The browser connects to the streaming host and sends player input through the streaming system.
 
-The current code implements worker registration, heartbeat tracking, session creation, worker polling/assignment, and a WebSocket relay for WebRTC signaling messages. Agent status reporting, browser session-status lookup, media capture/stream setup, and player input are not implemented yet. Session and idempotency data are currently in memory and are lost when the server restarts.
+The current code implements worker registration, heartbeat tracking, session creation, push assignment over a worker WebSocket, and a WebSocket relay for WebRTC signaling messages. Agent status reporting, browser session-status lookup, media capture/stream setup, and player input are not implemented yet. Session and idempotency data are currently in memory and are lost when the server restarts.
 
 ## Run locally
 
@@ -24,6 +24,16 @@ cargo run
 ```
 
 The server binds to `0.0.0.0:8080` (`http://<server-ip>:8080` from another device on a network that can reach it).
+
+### Run a worker
+
+From this directory, start a worker process with its registered ID:
+
+```sh
+WORKER_ID=agent-1 CONTROL_PANEL_URL=http://<server-ip>:8080 cargo run --bin worker_agent
+```
+
+The worker registers, sends heartbeats, and opens `ws://<server-ip>:8080/ws/workers/agent-1`. When a client requests a game, the Control Panel sends the assigned session as a JSON WebSocket text message. The sample worker agent prints the received `game_name` and session ID; it does not launch the game.
 
 ### Logs
 
@@ -110,13 +120,13 @@ Example response:
 
 The timestamp values are Unix time in milliseconds; the values above are placeholders.
 
-### Claim a queued session for setup
+### Legacy polling endpoint
 
 ```http
 POST /workers/agent-1/game-setup
 ```
 
-An online worker with an available slot receives one queued session. The Control Panel assigns the worker, changes the session status to `starting`, and reserves a worker slot. If no session is queued, the response body is `null`. Offline workers receive `503 Service Unavailable`, workers without capacity receive `409 Conflict`, and an unknown worker receives `404 Not Found`.
+This endpoint remains available for workers using the previous polling flow. The `worker_agent` binary uses push delivery over the persistent worker WebSocket instead.
 
 Worker registration records the remote IP observed by the Control Panel, and worker responses include it. Once the session is assigned, the connection metadata can be fetched with:
 
@@ -170,7 +180,8 @@ A session can also enter `failed`. At present, the API advances sessions from `q
 ## Current limitations
 
 - Worker and session registries are in-memory only; use the database for durable state before deployment.
-- Workers still poll `POST /workers/{worker_id}/game-setup` to claim sessions, then open one WebSocket per session for signaling.
+- Sessions remain queued until a registered worker with a free slot has connected to its worker control WebSocket.
+- Workers can open one additional WebSocket per assigned session for signaling.
 - A worker slot is reserved when a session is assigned. There is not yet an endpoint to report completion or failure and release that slot.
 - `stream_url` is not populated yet, and there is no browser endpoint to fetch session status.
 - Worker registration, heartbeats, and session requests are not authenticated yet; use these endpoints only in a trusted development environment.

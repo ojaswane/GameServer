@@ -149,7 +149,16 @@ impl WorkerDispatchState {
                                 break;
                             }
                         }
-                        Some(Ok(Message::Text(_))) | Some(Ok(Message::Binary(_))) | Some(Ok(Message::Pong(_))) => {}
+                        Some(Ok(Message::Text(_))) => {
+                            if let Err(error) = self.dispatch_queued_sessions().await {
+                                tracing::error!(
+                                    worker_id = %worker_id,
+                                    %error,
+                                    "failed to dispatch queued sessions"
+                                );
+                            }
+                        }
+                        Some(Ok(Message::Binary(_))) | Some(Ok(Message::Pong(_))) => {}
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     }
                 }
