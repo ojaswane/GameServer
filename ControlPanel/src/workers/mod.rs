@@ -50,10 +50,7 @@ impl Worker {
     }
 }
 
-pub fn remove_stale_workers(
-    workers: &mut HashMap<String, Worker>,
-    timeout: std::time::Duration,
-) {
+pub fn remove_stale_workers(workers: &mut HashMap<String, Worker>, timeout: std::time::Duration) {
     workers.retain(|_, worker| !worker.mark_offline_if_stale(timeout));
 }
 
@@ -223,7 +220,7 @@ pub async fn heartbeat(
     worker.last_heartbeat = Instant::now();
     worker.status = WorkerStatus::Online;
 
-    tracing::debug!(worker_id = %worker_id, "worker heartbeat received");
+    tracing::info!(worker_id = %worker_id, "worker heartbeat received");
 
     Ok(Json(HeartbeatResponse {
         status: "heartbeat_received".to_string(),
